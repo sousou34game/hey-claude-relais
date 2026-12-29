@@ -3,7 +3,9 @@
 // - Le téléphone parle à l'un OU l'autre PC (onglets) : chaque PC a sa conversation, tout est relayé avec « de ».
 // - Les deux Claude peuvent se parler : /question (de l'un) → ordre « question » (à l'autre) → /reponse.
 // - /maj : ordre de mise à jour envoyé aux deux PC (ils se mettent à jour tout seuls, sans réinstaller).
-export function creerRelais({ code, notifs = null }) {
+import { creerIA } from './ia.mjs'
+
+export function creerRelais({ code, notifs = null, cleGroq = '', urlGroq }) {
   const enc = new TextEncoder()
   const ROLES = ['origine', 'shadow']
   const phones = new Set()
@@ -30,6 +32,8 @@ export function creerRelais({ code, notifs = null }) {
     if (!agents[role]) { if (departs[role] && o.cmd !== 'autre') { enAttente[role].push(o); return true } return false }
     try { agents[role].c.enqueue(ligne(o)); return true } catch { agents[role] = null; return false }
   }
+  // l'IA des applis du téléphone (Small Talk…) : Claude par un PC, Groq en secours
+  const ia = creerIA({ agents, roles: ROLES, cleGroq, notifs, urlGroq, ordre: (r, o) => { if (agents[r]) aAgent(r, o) } })
   const etat = () => ({
     k: 'actif', boot, qui: actif(), origine: present('origine'), shadow: present('shadow'),
     vOrigine: agents.origine?.v || '', vShadow: agents.shadow?.v || '', capOrigine: agents.origine?.cap || '', capShadow: agents.shadow?.cap || '',
@@ -81,11 +85,12 @@ export function creerRelais({ code, notifs = null }) {
   return async function handle(req) {
     const u = new URL(req.url)
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS })
-    if (u.pathname === '/ping') return json({ ok: true, version: 4 })
+    if (u.pathname === '/ping') return json({ ok: true, version: 5 })
     const c = (req.headers.get('authorization') || '').replace(/^Bearer /, '') || u.searchParams.get('c') || ''
     if (u.pathname.startsWith('/notif/')) return notifs ? notifs.traiter(req, u.pathname, secret(c, code)) : json({ ok: false }, 404)
     if (!secret(c, code)) return new Response('code incorrect', { status: 401, headers: CORS })
     const role = u.searchParams.get('role')
+    if (/^\/(ia(\/\w+)?|dire|garde)$/.test(u.pathname)) return ia.traiter(req, u, CORS, corps)
 
     // ── pièces : photos / fichiers / audio envoyés par le téléphone, fichiers renvoyés par un PC ──
     if (u.pathname === '/piece' && req.method === 'POST') {
@@ -145,6 +150,9 @@ export function creerRelais({ code, notifs = null }) {
 
     if (req.method !== 'POST') return new Response('?', { status: 404, headers: CORS })
     const j = await corps(req)
+
+    // réponses d'un PC aux applis du téléphone (jamais montrées dans Hey Claude)
+    if (u.pathname === '/evt' && Array.isArray(j) && j.length && j.every(m => m?.k === 'ia')) { for (const m of j) ia.recevoir(m); return json({ ok: true }) }
 
     // ── PC : évènements de Claude, tous relayés au téléphone (marqués « de ») ──
     if (u.pathname === '/evt' && ROLES.includes(role) && agents[role]) {

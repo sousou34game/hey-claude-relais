@@ -1,7 +1,8 @@
-// Notifications (Web Push) des deux applis web installées sur l'iPhone.
+// Notifications (Web Push) des applis web installées sur l'iPhone.
 // - Suivi Calories : le téléphone calcule lui-même ses rappels et envoie sa liste { at, titre, texte } ; ici on ne fait
 //   que les envoyer à l'heure. Pas de code secret (la page est publique) : chacun ne peut agir que sur son propre abonnement.
 // - Hey Claude : prévient quand Claude a fini, sauf si la page est ouverte sous les yeux. Protégé par le code du relais.
+// - Small Talk (anglais) : leçon prête (prevenir) et rappels à l'heure, avec le code du relais.
 // Les abonnements restent en mémoire : chaque appli renvoie le sien à l'ouverture, donc un redémarrage se répare tout seul.
 import * as webpush from 'web-push'
 
@@ -9,6 +10,7 @@ export const CLE_PUBLIQUE = 'BL-QM0YVhMF9sP7U6uFkMUfTxJ5tzpCZJZVIUX6v4HAxzhrDR9b
 const APPLIS = {
   calories: { page: 'https://soufianesimmou.github.io/suivi-calories/', ttl: 1200 },
   claude: { page: 'https://sousou34game.github.io/hey-claude-mobile/', ttl: 6 * 3600 },
+  anglais: { page: 'https://sousou34game.github.io/small-talk/', ttl: 6 * 3600 },
 }
 // services d'envoi connus (Apple, Google, Mozilla, Microsoft) : le serveur n'appelle jamais une autre adresse
 const SERVICES = /^https:\/\/([a-z0-9-]+\.)*(push\.apple\.com|fcm\.googleapis\.com|push\.services\.mozilla\.com|notify\.windows\.com)\//i
@@ -61,11 +63,11 @@ export function creerNotifs({ clePrivee, noter = console.log }) {
     }
   }, 10000).unref()
 
+  const prevenir = (app, n) => { for (const a of abonnes.values()) if (a.app === app && Date.now() - a.present > PRESENCE) envoyer(a, { tag: app, ...n }) }
   return {
+    prevenir,
     // Claude a fini (ou s'est arrêté, ou Shadow est prêt) : prévient les téléphones qui n'ont pas la page sous les yeux
-    prevenirClaude(n) {
-      for (const a of abonnes.values()) if (a.app === 'claude' && Date.now() - a.present > PRESENCE) envoyer(a, { ...n, tag: 'claude' })
-    },
+    prevenirClaude: n => prevenir('claude', n),
     // répond aux adresses /notif/… ; `autorise` = le code secret du relais est bon
     async traiter(req, chemin, autorise) {
       if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS })
@@ -76,9 +78,9 @@ export function creerNotifs({ clePrivee, noter = console.log }) {
       let j; try { j = JSON.parse(brut) } catch { j = null }
       if (!j || typeof j !== 'object') return json({ ok: false }, 400)
 
-      const app = chemin.startsWith('/notif/claude') ? 'claude' : chemin.startsWith('/notif/calories') ? 'calories' : ''
-      if (!app) return json({ ok: false }, 404)
-      if (app === 'claude' && !autorise) return json({ ok: false, erreur: 'code incorrect' }, 401)
+      const app = chemin.split('/')[2] || ''
+      if (!Object.hasOwn(APPLIS, app)) return json({ ok: false }, 404)
+      if (app !== 'calories' && !autorise) return json({ ok: false, erreur: 'code incorrect' }, 401)
 
       if (chemin === `/notif/${app}/stop`) {
         const a = abonnes.get(String(j.endpoint || '')); if (a?.app === app) abonnes.delete(a.sub.endpoint)
@@ -87,15 +89,17 @@ export function creerNotifs({ clePrivee, noter = console.log }) {
       if (chemin !== `/notif/${app}`) return json({ ok: false }, 404)
       const a = abonner(app, j.sub)
       if (!a) return json({ ok: false, erreur: 'abonnement refusé' }, 400)
-      if (app === 'claude') a.present = j.present ? Date.now() : 0
-      if (app === 'calories' && Array.isArray(j.plan)) {
+      if (app !== 'calories') a.present = j.present ? Date.now() : 0
+      if (app !== 'claude' && Array.isArray(j.plan)) {
         const t = Date.now()
         a.plan = j.plan.filter(r => r && Number.isFinite(r.at) && r.at > t && r.at < t + 9 * 86400000 && typeof r.titre === 'string')
           .slice(0, MAX_RAPPELS).map(r => ({ at: r.at, titre: r.titre, texte: r.texte })).sort((x, y) => x.at - y.at)
       }
-      if (j.essai) app === 'claude'
-        ? essai(a, 'Notifications activées', 'Je te préviens ici dès que Claude a fini.')
-        : essai(a, 'Rappels activés', 'Tes prochains rappels arriveront comme celui-ci.')
+      if (j.essai) essai(a, ...{
+        claude: ['Notifications activées', 'Je te préviens ici dès que Claude a fini.'],
+        calories: ['Rappels activés', 'Tes prochains rappels arriveront comme celui-ci.'],
+        anglais: ['You’re all set!', 'Je te préviens ici quand une leçon est prête.'],
+      }[app])
       return json({ ok: true, rappels: a.plan.length })
     },
   }

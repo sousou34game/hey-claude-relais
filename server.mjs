@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import { creerRelais } from './relais.mjs'
 import { creerNotifs } from './notifs.mjs'
 const code = process.env.RELAIS_CODE
-const handle = creerRelais({ code, notifs: creerNotifs({ clePrivee: process.env.VAPID_PRIVEE }) })
+const handle = creerRelais({ code, notifs: creerNotifs({ clePrivee: process.env.VAPID_PRIVEE }), cleGroq: process.env.GROQ_API_KEY || '' })
 http.createServer(async (rq, rs) => {
   const body = ['GET', 'HEAD'].includes(rq.method) ? undefined : await new Promise(r => { const a = []; rq.on('data', d => a.push(d)); rq.on('end', () => r(Buffer.concat(a))) })
   const rep = await handle(new Request('http://x' + rq.url, { method: rq.method, headers: rq.headers, body }))
