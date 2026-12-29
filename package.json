@@ -1,1 +1,1 @@
-{ "name": "hey-claude-relais", "version": "1.0.0", "type": "module", "private": true, "scripts": { "start": "node server.mjs" }, "engines": { "node": ">=20" } }
+{"name":"hey-claude-relais","version":"1.0.0","type":"module","private":true,"scripts":{"start":"node server.mjs"},"engines":{"node":">=20"},"dependencies":{"web-push":"^4.0.0"}}

@@ -3,7 +3,7 @@
 // - Le téléphone parle à l'un OU l'autre PC (onglets) : chaque PC a sa conversation, tout est relayé avec « de ».
 // - Les deux Claude peuvent se parler : /question (de l'un) → ordre « question » (à l'autre) → /reponse.
 // - /maj : ordre de mise à jour envoyé aux deux PC (ils se mettent à jour tout seuls, sans réinstaller).
-export function creerRelais({ code }) {
+export function creerRelais({ code, notifs = null }) {
   const enc = new TextEncoder()
   const ROLES = ['origine', 'shadow']
   const phones = new Set()
@@ -14,6 +14,8 @@ export function creerRelais({ code }) {
   let demarrage = 0                                // heure de l'appui sur « Démarrer Shadow »
   const pieces = new Map()                         // id → { b: octets, type, nom, cree } : photos/fichiers/audio du téléphone, fichiers envoyés par un PC
   const departs = { origine: null, shadow: null }  // PC déconnecté : on attend un peu avant de l'annoncer (Railway coupe les flux toutes les 15 min)
+  // notifications du téléphone : seulement pour ce qu'il a demandé lui-même ('mobile'), pas pour ce qui est fait sur le PC
+  const tour = { origine: '', shadow: '' }         // '' | 'mobile' | 'demarrage' (le PC normal allume Shadow : « Shadow est prêt » suffit)
   const boot = Date.now().toString(36)               // le téléphone sait ainsi si le relais a redémarré
   let seq = 0                                      // n° de chaque évènement : le téléphone ignore ce qu'il a déjà (rejeu à la reconnexion)
   const KS = ['moi', 'texte', 'outil', 'bloc', 'erreur', 'fin', 'statut', 'image', 'pensee', 'fichier', 'file', 'pris', 'debut']
@@ -55,6 +57,19 @@ export function creerRelais({ code }) {
     for (const [id, q] of questions) if (Date.now() - q.cree > 3600000) questions.delete(id)
     for (const [id, p] of pieces) if (Date.now() - p.cree > 2 * 3600000) pieces.delete(id)
   }, 600000)
+  // fin d'un tour demandé par le téléphone : on le prévient avec le dernier message de Claude
+  function prevenir(role, m) {
+    const quoi = tour[role]
+    if (!notifs || !quoi) return
+    tour[role] = ''
+    if (m.arrete) return
+    if (m.k === 'erreur') return notifs.prevenirClaude({ titre: quoi === 'demarrage' ? 'Shadow n’a pas démarré' : 'Claude s’est arrêté', texte: m.t || 'Une erreur est survenue.' })
+    if (quoi === 'demarrage') return
+    let t = ''
+    for (const x of tampon[role]) { if (x.k === 'outil') t = ''; else if (x.k === 'texte') t += x.t; else if (x.k === 'bloc') t += '\n' }
+    t = t.replace(/```[\s\S]*?(```|$)/g, ' ').replace(/^.*📁.*$/gm, ' ').replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/^\s*[-#>]+\s+/gm, '').replace(/[*`|]|__/g, '').replace(/\s+/g, ' ').trim()
+    notifs.prevenirClaude({ titre: /\?$/.test(t) ? 'Claude attend ta réponse' : 'Claude a fini', texte: t || 'Ta réponse est prête.' })
+  }
   const nouvelId = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36)
   function garderPiece(b, type, nom) {
     // 400 Mo au plus en mémoire : les plus anciennes partent
@@ -66,8 +81,9 @@ export function creerRelais({ code }) {
   return async function handle(req) {
     const u = new URL(req.url)
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS })
-    if (u.pathname === '/ping') return json({ ok: true, version: 3 })
+    if (u.pathname === '/ping') return json({ ok: true, version: 4 })
     const c = (req.headers.get('authorization') || '').replace(/^Bearer /, '') || u.searchParams.get('c') || ''
+    if (u.pathname.startsWith('/notif/')) return notifs ? notifs.traiter(req, u.pathname, secret(c, code)) : json({ ok: false }, 404)
     if (!secret(c, code)) return new Response('code incorrect', { status: 401, headers: CORS })
     const role = u.searchParams.get('role')
 
@@ -98,7 +114,7 @@ export function creerRelais({ code }) {
         const revient = !!departs[role]
         clearTimeout(departs[role]); departs[role] = null
         agents[role] = { c: ctl, t: Date.now(), v: (u.searchParams.get('v') || '').slice(0, 20), cap: (u.searchParams.get('cap') || '').slice(0, 100) }
-        if (role === 'shadow' && !revient) { demarrage = 0; aPhones({ k: 'statut', t: 'Shadow est prêt.', de: 'shadow' }) }
+        if (role === 'shadow' && !revient) { if (demarrage) notifs?.prevenirClaude({ titre: 'Shadow est prêt', texte: 'Tu peux parler à Claude.' }); demarrage = 0; aPhones({ k: 'statut', t: 'Shadow est prêt.', de: 'shadow' }) }
         aAgent(role, { cmd: 'bonjour', actif: actif(), autre: !!agents[autre(role)] })
         for (const o of enAttente[role].splice(0)) aAgent(role, o)
         aAgent(autre(role), { cmd: 'autre', on: true })
@@ -139,13 +155,14 @@ export function creerRelais({ code }) {
         m.de = role
         if (m.k !== 'ecran' && m.k !== 'voix') m.s = ++seq
         if (m.k === 'ecran') { aPhones(m); continue }
-        if (m.k === 'debut') { tampon[role] = tampon[role].filter(x => x.k === 'moi'); if (!occupe[role]) change = true; occupe[role] = true }
+        if (m.k === 'debut') { tampon[role] = tampon[role].filter(x => x.k === 'moi'); if (!occupe[role]) change = true; occupe[role] = true; if (tour[role] !== 'demarrage') tour[role] = m.mobile ? 'mobile' : '' }
         if (KS.includes(m.k)) {
           tampon[role].push(m)
           if (tampon[role].length > 2000) tampon[role].shift()
         }
         if (m.k === 'fin' || m.k === 'erreur') { if (occupe[role]) change = true; occupe[role] = false }
         aPhones(m)
+        if (m.k === 'fin' || m.k === 'erreur') prevenir(role, m)
       }
       if (change) aPhones(etat())
       return json({ ok: true })
@@ -178,7 +195,7 @@ export function creerRelais({ code }) {
     if (u.pathname === '/demarrer') {
       if (agents.shadow) return json({ ok: true, deja: true })
       if (!aAgent('origine', { cmd: 'demarrer-shadow' })) { aPhones({ k: 'erreur', t: 'Ton PC normal n\'est pas connecté.', de: 'origine' }); return json({ ok: false }) }
-      demarrage = Date.now(); tampon.origine = []
+      demarrage = Date.now(); tour.origine = 'demarrage'; tampon.origine = []
       aPhones({ k: 'statut', t: 'Je demande à ton PC de démarrer Shadow…', de: 'origine' }); aPhones(etat())
       return json({ ok: true })
     }
@@ -194,7 +211,7 @@ export function creerRelais({ code }) {
       const pj = (Array.isArray(j.pieces) ? j.pieces : []).filter(p => p && pieces.has(p.id)).slice(0, 20).map(p => ({ id: p.id, nom: pieces.get(p.id).nom, type: pieces.get(p.id).type }))
       const m = { k: 'moi', t: String(j.t || '').trim(), pieces: pj, de: pc, s: ++seq }
       if (occupe[pc]) tampon[pc].push(m); else tampon[pc] = [m]
-      aPhones(m)
+      aPhones(m); tour[pc] = 'mobile'
       aAgent(pc, { cmd: 'demander', t: m.t, pieces: pj, voix: !!j.voix })
     }
     // ordres simples relayés tels quels au PC (historique, conversation, téléchargement, dictée, voix, mise à jour…)
